@@ -1,0 +1,24 @@
+name: Update market data
+on:
+  schedule:
+    - cron: "30 13 * * 1-5"   # 7:00 PM IST
+    - cron: "30 16 * * 1-5"   # 10:00 PM IST retry
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: market-data
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - run: python scripts/update.py
+      - run: |
+          git config user.name "data-bot"
+          git config user.email "actions@users.noreply.github.com"
+          git add data
+          git diff --cached --quiet || (git commit -m "Daily data update" && git push)
