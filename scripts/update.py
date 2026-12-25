@@ -8,7 +8,7 @@ IST = timezone(timedelta(hours=5, minutes=30))
 HEAD = {"User-Agent": "Mozilla/5.0", "Referer": "https://www.bseindia.com/"}
 NSE = "https://nsearchives.nseindia.com/content/cm/BhavCopy_NSE_CM_0_0_0_{}_F_0000.csv.zip"
 BSE = "https://www.bseindia.com/download/BhavCopy/Equity/BhavCopy_BSE_CM_0_0_0_{}_F_0000.CSV"
-BATCH = int(os.getenv("INFO_BATCH", "250"))  # company profiles fetched per run
+BATCH = int(os.getenv("INFO_BATCH", "250"))  # company profiles fetched per day
 
 def download(url):
     for attempt in range(3):
@@ -57,6 +57,25 @@ def parse(rows, exchange, date):
             "c": close, "p": prev, "ch": round((close - prev) / prev * 100, 2) if prev else 0,
             "v": int(num(r.get("TtlTradgVol")))}
 
+LISTS = ("https://nsearchives.nseindia.com/content/equities/EQUITY_L.csv",
+         "https://nsearchives.nseindia.com/content/equities/eq_etfseclist.csv")
+
+def master():
+    """Every NSE-listed share and ETF, including ones that did not trade today."""
+    for url, kind in zip(LISTS, ("Stock", "ETF/Fund")):
+        try:
+            r = requests.get(url, headers=HEAD, timeout=60); r.raise_for_status()
+            text = r.content.decode("utf-8-sig", errors="replace")
+            for row in csv.DictReader(io.StringIO(text)):
+                row = {k.strip().lower().replace(" ", ""): (v or "").strip() for k, v in row.items() if k}
+                pick = lambda *words: next((row[k] for w in words for k in row if w in k), "")
+                sym, isin, name = pick("symbol"), pick("isin"), pick("nameofcompany", "securityname", "name")
+                if sym and isin.startswith("IN"):
+                    yield isin, {"s": sym, "n": name, "x": "NSE", "t": kind, "i": isin, "y": sym + ".NS",
+                        "d": None, "o": None, "h": None, "l": None, "c": None, "p": None, "ch": None, "v": 0}
+        except Exception as e:
+            print("WARNING: name list failed", url, e)
+
 def load(name, default):
     f = DATA / name
     return json.loads(f.read_text()) if f.exists() else default
@@ -77,6 +96,14 @@ def main():
             for x in old:
                 if x["x"] == exchange:
                     items.setdefault(x["i"], x); dates[exchange] = x["d"]
+    for x in old:  # keep last known price if not traded today
+        items.setdefault(x["i"], x)
+    for isin, x in master():
+        if isin in items:
+            items[isin]["t"] = x["t"]
+            items[isin]["n"] = x["n"] or items[isin]["n"]
+        else:
+            items[isin] = x
     if not items:
         raise SystemExit("No data downloaded from either exchange")
     rows = sorted(items.values(), key=lambda x: x["s"])
@@ -90,9 +117,11 @@ def company_info(rows):
     info = load("companies.json", {})
     stale = (datetime.now(IST) - timedelta(days=30)).date().isoformat()
     todo = [x for x in rows if info.get(x["i"], {}).get("at", "") < stale]
-    todo.sort(key=lambda x: (x["i"] in info, x["x"] != "NSE", -x["v"] * x["c"]))
+    todo.sort(key=lambda x: (x["i"] in info, x["x"] != "NSE", -x["v"] * (x["c"] or 0)))
+    today = datetime.now(IST).date().isoformat()
+    left = max(0, BATCH - sum(v.get("at") == today for v in info.values()))  # 250 per day
     fails = 0
-    for x in todo[:BATCH]:
+    for x in todo[:left]:
         try:
             d = yf.Ticker(x["y"]).info
             info[x["i"]] = {"at": datetime.now(IST).date().isoformat(),
